@@ -1,11 +1,14 @@
+use std::f64::consts::{PI, TAU};
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use kairo::{Result, esc, get_json, jakarta_now, thousands};
-use serde::Deserialize;
+use kairo::{Result, esc, get_json};
+use rapier2d::prelude::*;
+use serde_json::Value;
 
-const SANS: &str = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
-const GREENS: [&str; 5] = ["#2c2c2e", "#0e4429", "#006d32", "#26a641", "#39d353"];
+const SANS: &str = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter";
 const BUBBLE: &str = "#3a3a3c";
+const YOU: &str = "#0a84ff";
 const WHITE: &str = "#f0f6fc";
 const GRAY: &str = "#a1a1a6";
 const LANG_COLORS: [(&str, &str); 4] = [
@@ -14,23 +17,22 @@ const LANG_COLORS: [(&str, &str); 4] = [
     ("Go", "#00ADD8"),
     ("Rust", "#dea584"),
 ];
+const W: f64 = 470.0;
+const WIDE: f64 = 766.0;
 const FS: f64 = 17.0;
 const LH: f64 = 24.0;
 const GAP: f64 = 8.0;
 const R: f64 = 18.0;
-const STEP: f64 = 8.0;
-const IP: f64 = 12.0;
-
-#[derive(Deserialize)]
-struct Day {
-    count: u64,
-    level: usize,
-}
+const MAX_W: f64 = 380.0;
+const H: f64 = 200.0;
+const FPS: usize = 24;
+const SECS: usize = 7;
+const OVERLAP: f64 = 28.0;
 
 enum Msg {
-    Text(String),
+    Me(String),
+    You(String),
     Langs(Vec<(String, f64)>),
-    Heatmap(String),
 }
 
 fn lang_color(lang: &str) -> Option<&'static str> {
@@ -72,14 +74,14 @@ fn top_langs(user: &str) -> Result<Vec<(String, f64)>> {
         .collect())
 }
 
-fn text_w(text: &str, fs: f64) -> f64 {
+fn text_w(text: &str) -> f64 {
     let glyph = |ch: char| match ch {
         _ if "iljt.,:;'!|fr I".contains(ch) => 0.3,
         _ if ch.is_uppercase() || "mw".contains(ch) => 0.68,
         _ if ch as u32 > 0x2000 => 1.2,
         _ => 0.54,
     };
-    text.chars().map(glyph).sum::<f64>() * fs
+    text.chars().map(glyph).sum::<f64>() * FS
 }
 
 fn wrap(text: &str, max_w: f64) -> Vec<String> {
@@ -87,7 +89,7 @@ fn wrap(text: &str, max_w: f64) -> Vec<String> {
     for word in text.split_whitespace() {
         let last = lines.last_mut().unwrap();
         let joined = format!("{last} {word}");
-        if !last.is_empty() && text_w(&joined, FS) > max_w {
+        if !last.is_empty() && text_w(&joined) > max_w {
             lines.push(word.to_string());
         } else {
             *last = joined.trim().to_string();
@@ -99,52 +101,12 @@ fn wrap(text: &str, max_w: f64) -> Vec<String> {
 fn tspans(lines: &[String], x: f64, y: f64) -> String {
     let mut out = String::new();
     for (i, l) in lines.iter().enumerate() {
-        let (ly, w, l) = (y + i as f64 * LH, text_w(l, FS), esc(l));
+        let (ly, w, l) = (y + i as f64 * LH, text_w(l), esc(l));
         out += &format!(
             r#"<tspan x="{x}" y="{ly}" textLength="{w:.1}" lengthAdjust="spacingAndGlyphs">{l}</tspan>"#
         );
     }
     out
-}
-
-fn heatmap_width(days: &[Day]) -> f64 {
-    days.len().div_ceil(7) as f64 * STEP - 2.0 + 2.0 * IP
-}
-
-fn heatmap_bubble(days: &[Day], time: &str, text: &str, y: f64, delay: f64) -> (f64, String) {
-    let (bw, img_h) = (heatmap_width(days), 7.0 * STEP - 2.0 + 2.0 * IP);
-    let last = (days.len().div_ceil(7) - 1) as f64 + 6.0 * 0.55;
-    let mut cells = String::new();
-    for (i, d) in days.iter().enumerate() {
-        let (wk, row) = ((i / 7) as f64, (i % 7) as f64);
-        let class = if d.level > 0 { "c g" } else { "c" };
-        let (cd, cx, cy, fill) = (
-            delay + (wk + row * 0.55) / last * 1.2,
-            IP + wk * STEP,
-            y + IP + row * STEP,
-            GREENS[d.level],
-        );
-        cells += &format!(
-            r#"<rect class="{class}" style="animation-delay:{cd:.2}s" x="{cx}" y="{cy}" width="6" height="6" rx="1.5" fill="{fill}"/>"#
-        );
-    }
-    let lines = wrap(text, bw - 24.0);
-    let last_fits = text_w(lines.last().unwrap(), FS) + text_w(time, 11.0) + 8.0 <= bw - 24.0;
-    let bh = img_h + 8.0 + lines.len() as f64 * LH + if last_fits { 4.0 } else { 19.0 } + 2.0;
-    let caption = tspans(&lines, 12.0, y + img_h + 8.0 + LH - 6.0);
-    let (tx, ty) = (bw - 12.0, y + bh - 8.0);
-    let mut out = format!(
-        r#"<clipPath id="img{y}"><rect width="{bw}" height="{bh}" x="0" y="{y}" rx="{R}"/></clipPath>"#
-    );
-    out += &format!(r#"<rect width="{bw}" height="{bh}" x="0" y="{y}" rx="{R}" fill="{BUBBLE}"/>"#);
-    out += &format!(
-        r##"<g clip-path="url(#img{y})"><rect width="{bw}" height="{img_h}" x="0" y="{y}" fill="#1c1c1e"/>{cells}</g>"##
-    );
-    out += &format!(r#"<text fill="{WHITE}">{caption}</text>"#);
-    out += &format!(
-        r#"<text x="{tx}" y="{ty}" fill="{GRAY}" text-anchor="end" style="font-size:11px">{time}</text>"#
-    );
-    (bh, out)
 }
 
 fn langs_bubble(langs: &[(String, f64)], y: f64, delay: f64) -> (f64, String) {
@@ -165,7 +127,7 @@ fn langs_bubble(langs: &[(String, f64)], y: f64, delay: f64) -> (f64, String) {
     }
     let (by, bd) = (y + 14.0, delay + 0.2);
     let mut out =
-        format!(r#"<rect width="380" height="{bh}" x="0" y="{y}" rx="{R}" fill="{BUBBLE}"/>"#);
+        format!(r#"<rect width="{MAX_W}" height="{bh}" x="0" y="{y}" rx="{R}" fill="{BUBBLE}"/>"#);
     out += &format!(
         r#"<clipPath id="bar{y}"><rect x="14" y="{by}" width="352" height="8" rx="4"/></clipPath>"#
     );
@@ -175,11 +137,12 @@ fn langs_bubble(langs: &[(String, f64)], y: f64, delay: f64) -> (f64, String) {
     (bh, out)
 }
 
-fn text_bubble(text: &str, y: f64, max_bw: f64) -> (f64, String) {
-    let lines = wrap(text, max_bw - 32.0);
-    let bw = lines.iter().map(|l| text_w(l, FS)).fold(0.0, f64::max) + 32.0;
+fn text_bubble(text: &str, y: f64, you: bool, w: f64) -> (f64, String) {
+    let lines = wrap(text, if you { W * 0.75 } else { MAX_W } - 32.0);
+    let bw = lines.iter().map(|l| text_w(l)).fold(0.0, f64::max) + 32.0;
     let bh = lines.len() as f64 * LH + 20.0;
-    let body = tspans(&lines, 16.0, y + 10.0 + LH - 6.0).replacen(
+    let (x, fill) = if you { (w - bw, YOU) } else { (0.0, BUBBLE) };
+    let body = tspans(&lines, x + 16.0, y + 10.0 + LH - 6.0).replacen(
         "dirga.dev",
         r##"<tspan fill="#4493f8">dirga.dev</tspan>"##,
         1,
@@ -187,36 +150,184 @@ fn text_bubble(text: &str, y: f64, max_bw: f64) -> (f64, String) {
     (
         bh,
         format!(
-            r#"<rect width="{bw:.0}" height="{bh}" x="0" y="{y}" rx="{R}" fill="{BUBBLE}"/><text fill="{WHITE}">{body}</text>"#
+            r#"<rect width="{bw:.0}" height="{bh}" x="{x:.0}" y="{y}" rx="{R}" fill="{fill}"/><text fill="{WHITE}">{body}</text>"#
         ),
     )
 }
 
-fn chat_svg(
-    days: &[Day],
-    time: &str,
-    msgs: &[Msg],
+struct Heap {
     top: f64,
-    bottom: f64,
-    mut delay: f64,
-) -> String {
+    css: String,
+    body: String,
+    label: String,
+}
+
+fn heap(w: f64, base: f64, start: f64, mut seed: u32) -> Result<Heap> {
+    let mut icons: Vec<Value> = serde_json::from_str(include_str!("../../data/stack.json"))?;
+    let mut rand = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        f64::from(seed) / 4294967296.0
+    };
+    for i in (1..icons.len()).rev() {
+        icons.swap(i, (rand() * (i + 1) as f64) as usize);
+    }
+    let sizes: Vec<f64> = icons.iter().map(|_| base + rand() * base / 5.0).collect();
+    let throws: Vec<[f64; 4]> = icons
+        .iter()
+        .map(|_| {
+            [
+                rand() * TAU,
+                (7.0 + rand() * 19.0) * 60.0 * w / 880.0,
+                (-1.0 - rand() * 2.5) * 60.0,
+                (rand() - 0.5) * 30.0,
+            ]
+        })
+        .collect();
+
+    let mut world = PhysicsWorld::new();
+    world.gravity = Vector::new(0.0, 1200.0);
+    world.integration_parameters.dt = 1.0 / 48.0;
+    world.integration_parameters.length_unit = 50.0;
+    for (x, y, hw, hh) in [
+        (w / 2.0, H + 50.0, w * 1.5, 50.0),
+        (-50.0, -H * 3.0, 50.0, H * 4.0),
+        (w + 50.0, -H * 3.0, 50.0, H * 4.0),
+    ] {
+        world.insert_collider(
+            ColliderBuilder::cuboid(hw as f32, hh as f32)
+                .translation(Vector::new(x as f32, y as f32))
+                .friction(0.1),
+            None,
+        );
+    }
+
+    let spawn_y = H - 110.0;
+    let total = FPS * SECS;
+    let mut bodies: Vec<Option<(RigidBodyHandle, f64, f64)>> = icons.iter().map(|_| None).collect();
+    let mut raw: Vec<Vec<(usize, f64, f64, f64)>> = icons.iter().map(|_| vec![]).collect();
+    for f in 0..=total {
+        for (i, frames) in raw.iter_mut().enumerate() {
+            frames.push(match &mut bodies[i] {
+                None => (f, -sizes[i] * 1.5, spawn_y, throws[i][0]),
+                Some((hd, angle, last)) => {
+                    let b = &world.bodies[*hd];
+                    let a = f64::from(b.rotation().angle());
+                    *angle += (a - *last + PI).rem_euclid(TAU) - PI;
+                    *last = a;
+                    (
+                        f,
+                        f64::from(b.translation().x),
+                        f64::from(b.translation().y),
+                        *angle,
+                    )
+                }
+            });
+        }
+        let next = f / 2;
+        if f % 2 == 0 && next < icons.len() {
+            let (s, [angle, vx, vy, spin]) = (sizes[next], throws[next]);
+            let r = s * 60.0 / 256.0;
+            let (hd, _) = world.insert(
+                RigidBodyBuilder::dynamic()
+                    .translation(Vector::new((s * 0.75) as f32, spawn_y as f32))
+                    .rotation(angle as f32)
+                    .linvel(Vector::new(vx as f32, vy as f32))
+                    .angvel(spin as f32)
+                    .linear_damping(0.6)
+                    .angular_damping(0.6),
+                ColliderBuilder::round_cuboid((s / 2.0 - r) as f32, (s / 2.0 - r) as f32, r as f32)
+                    .restitution(0.3)
+                    .restitution_combine_rule(CoefficientCombineRule::Max)
+                    .friction(0.6)
+                    .friction_combine_rule(CoefficientCombineRule::Min),
+            );
+            bodies[next] = Some((hd, angle, f64::from(world.bodies[hd].rotation().angle())));
+        }
+        world.step();
+        world.step();
+    }
+
+    let top = raw
+        .iter()
+        .zip(&sizes)
+        .map(|(fs, s)| fs.last().unwrap().2 - s * 0.75)
+        .fold(H, f64::min);
+    let (mut css, mut body) = (String::new(), String::new());
+    for (i, (fs, icon)) in raw.iter().zip(&icons).enumerate() {
+        let s = sizes[i];
+        let ts: Vec<(usize, String)> = fs
+            .iter()
+            .map(|&(f, x, y, a)| {
+                (
+                    f,
+                    format!(
+                        "translate({x:.1}px,{y:.1}px) rotate({:.1}deg)",
+                        a.to_degrees()
+                    ),
+                )
+            })
+            .collect();
+        let steps: Vec<String> = (0..ts.len())
+            .filter(|&j| {
+                j == 0 || ts[j].1 != ts[j - 1].1 || ts.get(j + 1).is_some_and(|n| n.1 != ts[j].1)
+            })
+            .map(|j| {
+                let (f, t) = &ts[j];
+                format!(
+                    "{:.2}% {{ transform: {t}; }}",
+                    *f as f64 / total as f64 * 100.0
+                )
+            })
+            .collect();
+        css += &format!("@keyframes d{i} {{ {} }}\n", steps.join(" "));
+        let (rest, half, scale) = (&ts.last().unwrap().1, -s / 2.0, s / 256.0);
+        let svg = icon["svg"].as_str().ok_or("no svg")?;
+        body += &format!(
+            r#"<g class="d" style="animation-name:d{i};transform:{rest}"><g transform="translate({half:.1} {half:.1}) scale({scale:.5})">{svg}</g></g>"#
+        );
+    }
+    css += &format!(
+        ".d {{ animation: {SECS}s linear {start:.2}s both; }}\n@media (prefers-reduced-motion: reduce) {{ .d {{ animation: none; }} }}"
+    );
+    let titles: Vec<&str> = icons.iter().filter_map(|i| i["title"].as_str()).collect();
+    let label = format!("Tech stack: {}", titles.join(", "));
+    Ok(Heap {
+        top,
+        css,
+        body,
+        label,
+    })
+}
+
+fn chat_svg(msgs: &[Msg], w: f64, top: f64, mut delay: f64, heap: Option<&Heap>) -> String {
     let (mut parts, mut label, mut y) = (String::new(), vec![], top);
     for msg in msgs {
         let (bh, body) = match msg {
-            Msg::Text(text) => text_bubble(text, y, heatmap_width(days)),
+            Msg::Me(text) => text_bubble(text, y, false, w),
+            Msg::You(text) => text_bubble(text, y, true, w),
             Msg::Langs(langs) => langs_bubble(langs, y, delay),
-            Msg::Heatmap(text) => heatmap_bubble(days, time, text, y, delay),
         };
-        if let Msg::Text(t) | Msg::Heatmap(t) = msg {
-            label.push(t.as_str());
+        if let Msg::Me(t) | Msg::You(t) = msg {
+            label.push(t.clone());
         }
+        let ox = if matches!(msg, Msg::You(_)) { w } else { 0.0 };
         let origin = y + bh;
         parts += &format!(
-            r#"<g class="msg" style="animation-delay:{delay:.2}s;transform-origin:0px {origin}px">{body}</g>"#
+            r#"<g class="msg" style="animation-delay:{delay:.2}s;transform-origin:{ox}px {origin}px">{body}</g>"#
         );
         (y, delay) = (y + bh + GAP, delay + 0.45);
     }
-    let (w, h, label) = (heatmap_width(days), y - GAP + bottom, esc(&label.join(" ")));
+    let (mut h, mut css) = (y - GAP, String::new());
+    if let Some(hp) = heap {
+        let dy = h - OVERLAP - hp.top;
+        parts += &format!(r#"<g transform="translate(0 {dy:.1})">{}</g>"#, hp.body);
+        css = hp.css.clone();
+        h = (H + dy + 4.0).ceil();
+        label.push(hp.label.clone());
+    }
+    let label = esc(&label.join(" "));
     format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img" aria-label="{label}">
 <style>
@@ -225,11 +336,8 @@ text {{ font: {FS}px {SANS}; }}
 @keyframes pop {{ from {{ opacity: 0; transform: scale(.85) translateY(8px); }} to {{ opacity: 1; transform: none; }} }}
 .bar {{ transform-box: fill-box; transform-origin: left; transform: scaleX(0); animation: grow .8s cubic-bezier(.3,.8,.3,1) forwards; }}
 @keyframes grow {{ to {{ transform: scaleX(1); }} }}
-.c {{ transform-box: fill-box; transform-origin: center; opacity: 0; animation: cell .5s ease-out both; }}
-.g {{ animation: cell .5s ease-out both, flash .65s ease-out both; }}
-@keyframes cell {{ 0% {{ opacity: 0; transform: scale(.2); }} 60% {{ opacity: 1; transform: scale(1.15); }} 100% {{ opacity: 1; transform: scale(1); }} }}
-@keyframes flash {{ 0%, 45% {{ filter: brightness(2.4); }} 100% {{ filter: brightness(1); }} }}
-@media (prefers-reduced-motion: reduce) {{ .msg, .c {{ animation: none; opacity: 1; }} .bar {{ animation: none; transform: none; }} }}
+@media (prefers-reduced-motion: reduce) {{ .msg {{ animation: none; opacity: 1; }} .bar {{ animation: none; transform: none; }} }}
+{css}
 </style>
 {parts}
 </svg>"#
@@ -240,73 +348,48 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let user = args.next().unwrap_or_else(|| "dirgaydtm".into());
     let out_dir = args.next().unwrap_or_else(|| "drafts".into());
+    let (me, you) = (|t: &str| Msg::Me(t.into()), |t: &str| Msg::You(t.into()));
 
-    let data = get_json(&format!(
-        "https://github-contributions-api.jogruber.de/v4/{user}?y=last"
-    ))?;
-    let days: Vec<Day> = serde_json::from_value(data["contributions"].clone())?;
-    let total = thousands(
-        data["total"]["lastYear"]
-            .as_u64()
-            .ok_or("no total.lastYear")?,
-    );
-    let mut run = 0;
-    let longest = days
-        .iter()
-        .map(|d| {
-            run = if d.count > 0 { run + 1 } else { 0 };
-            run
-        })
-        .max()
-        .unwrap_or(0);
-    let time = jakarta_now().format("%H:%M").to_string();
-    let text = |t: &str| Msg::Text(t.into());
-
-    let mut chat = vec![text("Hellooo, I'm Dirga")];
+    let mut chat = vec![
+        me("Hellooo"),
+        you("Who are you?"),
+        me("I'm Dirga, a software engineer"),
+    ];
     match top_langs(&user) {
-        Ok(langs) => chat.extend([
-            text("I'm a software engineer, mostly coding in these"),
-            Msg::Langs(langs),
-        ]),
+        Ok(langs) => chat.extend([me("Mostly coding in these"), Msg::Langs(langs)]),
         Err(e) => {
             eprintln!("languages fetch failed, skipping bubble: {e}");
-            chat.push(text(
-                "I'm a software engineer. Mostly write TypeScript and Dart, with some Go lately",
-            ));
+            chat.push(me("Mostly Dart, TypeScript, Rust and Go"));
         }
     }
     chat.extend([
-        Msg::Heatmap(format!(
-            "My past year on GitHub. {total} contributions, and I once went {longest} days straight"
-        )),
-        text(
-            "I live in Indonesia. My currency is cooked, so you can pay me cheap in USD \u{1F602}",
-        ),
-        text("Oh, and I use Arch btw \u{1F60F}"),
+        me("Oh, and I use Arch btw \u{1F63C}"),
+        you("Where are you from?"),
+        me("Indonesia. Fun fact, rp is cooked"),
+        me("So you can pay me cheap in usd \u{1F639}"),
     ]);
     let link = [
-        text("More about me at dirga.dev"),
-        text("Oops, dropped my whole toolbox \u{1FAE0}"),
+        you("What's your stack?"),
+        me("Here, catch! More about me at dirga.dev"),
     ];
 
     std::fs::create_dir_all(&out_dir)?;
-    for (name, svg) in [
-        ("chat.svg", chat_svg(&days, &time, &chat, 20.0, 0.0, 0.3)),
-        (
-            "chat-link.svg",
-            chat_svg(
-                &days,
-                &time,
-                &link,
-                GAP - 6.0,
-                12.0,
-                0.3 + 0.45 * chat.len() as f64,
+    let link_delay = 0.3 + 0.45 * chat.len() as f64;
+    let heap_delay = link_delay + 0.45 * (link.len() - 1) as f64 + 0.35;
+    let seed = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as u32;
+    for (suffix, w, base) in [("", W, 36.0), ("-wide", WIDE, 44.0)] {
+        let hp = heap(w, base, heap_delay, seed)?;
+        for (name, svg) in [
+            ("chat", chat_svg(&chat, w, 20.0, 0.3, None)),
+            (
+                "chat-link",
+                chat_svg(&link, w, GAP - 6.0, link_delay, Some(&hp)),
             ),
-        ),
-    ] {
-        let path = Path::new(&out_dir).join(name);
-        std::fs::write(&path, svg)?;
-        println!("wrote {}", path.display());
+        ] {
+            let path = Path::new(&out_dir).join(format!("{name}{suffix}.svg"));
+            std::fs::write(&path, svg)?;
+            println!("wrote {}", path.display());
+        }
     }
     Ok(())
 }

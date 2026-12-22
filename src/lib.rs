@@ -1,7 +1,5 @@
 use std::time::Duration;
 
-use chrono::{DateTime, FixedOffset, Utc};
-
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn esc(s: &str) -> String {
@@ -47,8 +45,4 @@ pub fn get_text(url: &str) -> Result<String> {
 
 pub fn get_json(url: &str) -> Result<serde_json::Value> {
     Ok(serde_json::from_str(&get_text(url)?)?)
-}
-
-pub fn jakarta_now() -> DateTime<FixedOffset> {
-    Utc::now().with_timezone(&FixedOffset::east_opt(7 * 3600).unwrap())
 }

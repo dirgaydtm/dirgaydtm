@@ -1,7 +1,7 @@
 use std::{cell::RefCell, collections::BTreeMap, collections::HashMap, path::Path};
 
-use lol_html::{RewriteStrSettings, element, rewrite_str, text};
 use kairo::{Result, get_text};
+use lol_html::{RewriteStrSettings, element, rewrite_str, text};
 use serde::Serialize;
 use serde_json::{Value, json};
 
