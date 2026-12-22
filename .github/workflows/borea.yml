@@ -1,0 +1,27 @@
+name: borea
+
+"on":
+  schedule:
+    - cron: "0,30 * * * *"
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo run --release --bin fasti -- dist/data/contributions.json
+      - run: cargo run --release --bin borea -- dirgaydtm dist/contrib-heatmap.svg
+      - uses: crazy-max/ghaction-github-pages@v4
+        with:
+          target_branch: output-2
+          build_dir: dist
+          commit_message: "chore: refresh borea [skip ci]"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

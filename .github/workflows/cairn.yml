@@ -1,0 +1,26 @@
+name: cairn
+
+"on":
+  schedule:
+    - cron: "0 17 * * *"
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo run --release --bin cairn -- dist/stack.svg
+      - uses: crazy-max/ghaction-github-pages@v4
+        with:
+          target_branch: output-5
+          build_dir: dist
+          commit_message: "chore: refresh cairn [skip ci]"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
