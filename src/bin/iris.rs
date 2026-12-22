@@ -18,7 +18,6 @@ const LANG_COLORS: [(&str, &str); 4] = [
     ("Rust", "#dea584"),
 ];
 const W: f64 = 470.0;
-const WIDE: f64 = 766.0;
 const FS: f64 = 17.0;
 const LH: f64 = 24.0;
 const GAP: f64 = 8.0;
@@ -373,20 +372,23 @@ fn main() -> Result<()> {
         me("Here, catch! More about me at dirga.dev"),
     ];
 
-    std::fs::create_dir_all(&out_dir)?;
     let link_delay = 0.3 + 0.45 * chat.len() as f64;
     let heap_delay = link_delay + 0.45 * (link.len() - 1) as f64 + 0.35;
     let seed = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as u32;
-    for (suffix, w, base) in [("", W, 36.0), ("-wide", WIDE, 44.0)] {
-        let hp = heap(w, base, heap_delay, seed)?;
+    for w in [
+        470.0, 520.0, 570.0, 620.0, 670.0, 720.0, 770.0, 820.0, 846.0,
+    ] {
+        let hp = heap(w, 36.0 + (w - W) / 47.0, heap_delay, seed)?;
+        let dir = Path::new(&out_dir).join(w.to_string());
+        std::fs::create_dir_all(&dir)?;
         for (name, svg) in [
             ("chat", chat_svg(&chat, w, 20.0, 0.3, None)),
             (
-                "chat-link",
+                "stack",
                 chat_svg(&link, w, GAP - 6.0, link_delay, Some(&hp)),
             ),
         ] {
-            let path = Path::new(&out_dir).join(format!("{name}{suffix}.svg"));
+            let path = dir.join(format!("{name}.svg"));
             std::fs::write(&path, svg)?;
             println!("wrote {}", path.display());
         }
